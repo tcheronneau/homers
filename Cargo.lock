@@ -700,7 +700,6 @@ dependencies = [
  "figment",
  "futures",
  "headers",
- "ipgeolocate",
  "json",
  "lazy_static",
  "log",
@@ -1017,19 +1016,6 @@ dependencies = [
  "bitflags 2.9.4",
  "cfg-if 1.0.3",
  "libc",
-]
-
-[[package]]
-name = "ipgeolocate"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03ef02a710095765c2af4fe51101c5177c17f910bb1d0d51aae1589e6da6d6cc"
-dependencies = [
- "futures",
- "reqwest",
- "serde_json",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

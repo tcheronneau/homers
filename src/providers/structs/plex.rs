@@ -120,7 +120,7 @@ pub struct HistoryMetadata {
     pub history_key: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMetadata {
     pub title: String,
@@ -143,7 +143,14 @@ pub struct SessionMetadata {
 }
 impl SessionMetadata {
     pub fn progress(&self) -> i64 {
-        let duration = self.media[0].duration;
+        let Some(duration) = self
+            .media
+            .first()
+            .map(|media| media.duration)
+            .filter(|duration| *duration > 0)
+        else {
+            return 0;
+        };
         let offset = self.view_offset;
         let progress = (offset as f64 / duration as f64) * 100.0;
         progress as i64

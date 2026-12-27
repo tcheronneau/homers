@@ -1,4 +1,3 @@
-use ipgeolocate::{Locator, Service};
 use log::error;
 use reqwest;
 use serde::{Deserialize, Serialize};
@@ -111,23 +110,14 @@ impl Tautulli {
         let libraries: Vec<Library> = get_libraries.into();
         libraries
     }
-    async fn get_ip_info(&self, ip: &str) -> Result<TautulliLocation, ProviderError> {
-        let service = Service::IpApi;
-        match Locator::get(ip, service).await {
-            Ok(location) => Ok(TautulliLocation {
-                city: location.city,
-                country: location.country,
-                ip_address: ip.to_string(),
-                latitude: location.latitude,
-                longitude: location.longitude,
-            }),
-            Err(_) => Ok(TautulliLocation {
-                city: "Unknown".to_string(),
-                country: "Unknown".to_string(),
-                ip_address: ip.to_string(),
-                latitude: "0.0".to_string(),
-                longitude: "0.0".to_string(),
-            }),
+    async fn get_ip_info(&self, ip: &str) -> TautulliLocation {
+        let location = crate::providers::structs::get_ip_info(ip).await;
+        TautulliLocation {
+            city: location.city,
+            country: location.country,
+            ip_address: location.ip_address,
+            latitude: location.latitude,
+            longitude: location.longitude,
         }
     }
     pub async fn get_session_summary(&self) -> Vec<SessionSummary> {
@@ -141,19 +131,7 @@ impl Tautulli {
         let activity: tautulli::Activity = get_activities.into();
         let mut session_summaries = Vec::new();
         for session in &activity.sessions {
-            let location = match self.get_ip_info(&session.ip_address).await {
-                Ok(location) => location,
-                Err(e) => {
-                    error!("Failed to get location: {}", e);
-                    TautulliLocation {
-                        city: "Unknown".to_string(),
-                        country: "Unknown".to_string(),
-                        ip_address: session.ip_address_public.clone(),
-                        latitude: "0.0".to_string(),
-                        longitude: "0.0".to_string(),
-                    }
-                }
-            };
+            let location = self.get_ip_info(&session.ip_address).await;
             let session_summary = if session.media_type == "episode" {
                 SessionSummary {
                     user: session.user.clone(),

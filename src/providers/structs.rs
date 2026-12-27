@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use ipgeolocate::{Locator, Service};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 pub mod jellyfin;
@@ -16,24 +15,69 @@ pub trait AsyncFrom<T>: Sized {
     async fn from_async(value: T) -> Self;
 }
 
-async fn get_ip_info(ip: &str) -> Location {
-    let service = Service::IpApi;
-    match Locator::get(ip, service).await {
-        Ok(location) => Location {
-            city: location.city,
-            country: location.country,
-            ip_address: ip.to_string(),
-            latitude: location.latitude,
-            longitude: location.longitude,
-        },
-        Err(_) => Location {
-            city: "Unknown".to_string(),
-            country: "Unknown".to_string(),
-            ip_address: ip.to_string(),
-            latitude: "0.0".to_string(),
-            longitude: "0.0".to_string(),
-        },
+pub async fn get_ip_info(ip: &str) -> Location {
+    let unknown = || Location {
+        city: "Unknown".to_string(),
+        country: "Unknown".to_string(),
+        ip_address: ip.to_string(),
+        latitude: String::new(),
+        longitude: String::new(),
+    };
+    // Match the existing provider, but handle timeouts, non-2xx responses, and
+    // malformed payloads without panicking or blocking session collection.
+    let Ok(address) = ip.parse::<std::net::IpAddr>() else {
+        return unknown();
+    };
+    let local = match address {
+        std::net::IpAddr::V4(address) => {
+            address.is_private() || address.is_loopback() || address.is_link_local()
+        }
+        std::net::IpAddr::V6(address) => {
+            address.is_loopback() || address.is_unique_local() || address.is_unicast_link_local()
+        }
+    };
+    if local {
+        return unknown();
     }
+    #[derive(Deserialize)]
+    struct GeoResponse {
+        status: String,
+        city: Option<String>,
+        country: Option<String>,
+        lat: Option<f64>,
+        lon: Option<f64>,
+    }
+    let lookup = async {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()
+            .ok()?;
+        let response = client
+            .get(format!("http://ip-api.com/json/{address}"))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json::<GeoResponse>()
+            .await
+            .ok()?;
+        if response.status != "success" {
+            return None;
+        }
+        let (lat, lon) = (response.lat?, response.lon?);
+        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+            return None;
+        }
+        Some(Location {
+            city: response.city.unwrap_or_else(|| "Unknown".to_string()),
+            country: response.country.unwrap_or_else(|| "Unknown".to_string()),
+            ip_address: ip.to_string(),
+            latitude: lat.to_string(),
+            longitude: lon.to_string(),
+        })
+    };
+    lookup.await.unwrap_or_else(unknown)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -183,24 +227,27 @@ impl AsyncFrom<plex::SessionMetadata> for Session {
         let user = session.user.title.clone();
         let state = session.player.state_field.clone();
         let progress = session.progress();
-        let part = &session.media[0].part[0];
-        let video_stream: &plex::Stream = part.stream.iter().find(|s| s.stream_type == 1).unwrap();
-        let quality = video_stream.display_title.to_string();
+        let part = session.media.first().and_then(|media| media.part.first());
+        let video_stream =
+            part.and_then(|part| part.stream.iter().find(|stream| stream.stream_type == 1));
+        let quality = video_stream
+            .map(|stream| stream.display_title.clone())
+            .unwrap_or_default();
         let season_number = session.parent_index.map(|index| index.to_string());
         let episode_number = session.index.map(|index| index.to_string());
         let location = get_ip_info(&session.player.remote_public_address).await;
-        let decision = part.decision.clone();
-        let video_stream_decision = match &video_stream.decision {
-            Some(decision) => decision.to_string(),
-            None => "transcode".to_string(),
-        };
-        let stream_decision = match decision.as_str() {
+        let decision = part.map(|part| part.decision.as_str()).unwrap_or("unknown");
+        let video_stream_decision = video_stream
+            .and_then(|stream| stream.decision.as_deref())
+            .unwrap_or("unknown");
+        let stream_decision = match decision {
             "directplay" => StreamDecision::DirectPlay,
-            "transcode" => match video_stream_decision.as_str() {
+            "transcode" => match video_stream_decision {
                 "copy" => StreamDecision::DirectStream,
+                "unknown" => StreamDecision::None,
                 _ => StreamDecision::Transcode,
             },
-            _ => StreamDecision::Transcode,
+            _ => StreamDecision::None,
         };
         let address = session.player.address.clone();
         let local = session.player.local;
@@ -233,6 +280,40 @@ impl AsyncFrom<plex::SessionMetadata> for Session {
             platform,
             bandwidth,
         }
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn handles_missing_media_and_private_addresses() {
+        let mut metadata = plex::SessionMetadata::default();
+        metadata.player.remote_public_address = "192.168.1.10".into();
+        let session = Session::from_async(metadata).await;
+        assert_eq!(session.progress, 0.0);
+        assert_eq!(session.stream_decision, StreamDecision::None);
+        assert!(session.location.latitude.is_empty());
+        assert!(session.location.longitude.is_empty());
+    }
+
+    #[tokio::test]
+    async fn handles_audio_only_playback() {
+        let metadata = plex::SessionMetadata {
+            view_offset: 30,
+            media: vec![plex::Media {
+                duration: 60,
+                part: vec![plex::Part {
+                    decision: "directplay".into(),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+        let session = Session::from_async(metadata).await;
+        assert_eq!(session.progress, 50.0);
+        assert_eq!(session.stream_decision, StreamDecision::DirectPlay);
     }
 }
 
