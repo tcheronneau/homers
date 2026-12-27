@@ -366,7 +366,9 @@ impl FormatAsPrometheus for TautulliSessionResult {
                 latitude: session.location.latitude.clone(),
                 longitude: session.location.longitude.clone(),
             };
-            session_location.get_or_create(&location_labels).set(1.0);
+            if !location_labels.latitude.is_empty() && !location_labels.longitude.is_empty() {
+                session_location.get_or_create(&location_labels).set(1.0);
+            }
         });
     }
 }
@@ -858,7 +860,9 @@ impl FormatAsPrometheus for SessionResult {
                 latitude: session.location.latitude.clone(),
                 longitude: session.location.longitude.clone(),
             };
-            session_location.get_or_create(&location_labels).set(1.0);
+            if !location_labels.latitude.is_empty() && !location_labels.longitude.is_empty() {
+                session_location.get_or_create(&location_labels).set(1.0);
+            }
         });
 
         // Set session count
