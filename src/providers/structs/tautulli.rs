@@ -206,6 +206,20 @@ mod session_tests {
     use super::*;
 
     #[test]
+    fn accepts_captured_activity_without_do_notify() {
+        // Redacted get_activity response. The server omitted the legacy do_notify field.
+        let response: TautulliResponse =
+            serde_json::from_str(include_str!("../../../tests/fixtures/tautulli-activity.json"))
+                .unwrap();
+        let activity: Activity = response.response.data.into();
+        assert_eq!(activity.sessions.len(), 1);
+        let session = &activity.sessions[0];
+        assert_eq!(session.state, "playing");
+        assert_eq!(session.progress_percent, "42");
+        assert_eq!(session.video_decision, "direct play");
+    }
+
+    #[test]
     fn accepts_modern_session_payload() {
         let response: TautulliResponse = serde_json::from_value(serde_json::json!({
             "response": {
